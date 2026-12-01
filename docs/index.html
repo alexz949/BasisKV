@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BasisKV: Value Latents for Communication and Key Routing</title>
+<meta name="description" content="BasisKV reuses one low-rank Value representation to shrink the Value cache, tensor-parallel attention-output communication, and Key routing state for long-context LLM inference.">
+<meta property="og:title" content="BasisKV: Value Latents for Communication and Key Routing">
+<meta property="og:description" content="One low-rank Value latent for KV-cache width, tensor-parallel communication, and Key routing. Up to 1.42× end-to-end speedup under 8-GPU tensor parallelism.">
+<meta property="og:image" content="static/img/overview.png">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2318222b'/%3E%3Ctext x='16' y='21' font-family='Arial' font-weight='700' font-size='13' fill='white' text-anchor='middle'%3EBK%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="#top"><span class="brand-mark">BK</span>BasisKV</a>
+  <nav aria-label="Sections">
+    <a href="#overview">Overview</a>
+    <a href="#method">Method</a>
+    <a href="#results">Results</a>
+    <a href="#reproduce">Reproduce</a>
+    <a href="#citation">Citation</a>
+  </nav>
+</header>
+
+<main id="main">
+
+<!-- ============ HERO ============ -->
+<section class="hero" id="top">
+  <div class="wrap hero-copy">
+    <p class="eyebrow">Low-rank KV cache · Tensor parallelism · Sparse decoding</p>
+    <h1>BasisKV: Value Latents for Communication and Key Routing</h1>
+    <p class="authors">
+      <span>Lixun Zhang<sup>1</sup></span>,
+      <span>Zishan Shao<sup>1,†</sup></span>,
+      <span>Kangning Cui<sup>2</sup></span>,
+      <span>Yu Liang<sup>1</sup></span>,
+      <span>Fan Yang<sup>2</sup></span>,
+      <span>Yiran Chen<sup>1</sup></span>
+    </p>
+    <p class="affils"><span><sup>1</sup>Duke University</span><span><sup>2</sup>Wake Forest University</span><span><sup>†</sup>Corresponding author</span></p>
+    <div class="actions">
+      <a class="btn primary" href="https://arxiv.org/pdf/2611.02583" target="_blank" rel="noopener">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h9l5 5v15H6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M14 2v6h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+        Paper
+      </a>
+      <a class="btn" href="https://arxiv.org/abs/2611.02583" target="_blank" rel="noopener">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        arXiv
+      </a>
+      <a class="btn" href="https://github.com/alexz949/BasisKV" target="_blank" rel="noopener">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.4c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.4-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+        Code
+      </a>
+      <a class="btn" href="#citation">BibTeX</a>
+    </div>
+    <p class="tldr">One low-rank Value latent, three jobs: it is the cached Value, the tensor-parallel message, and most of the Key-routing signal.</p>
+  </div>
+
+  <div class="wrap">
+    <div class="stats" role="list">
+      <div class="stat" role="listitem"><b>1.42×</b><span>end-to-end speedup<br>8-GPU tensor parallel</span></div>
+      <div class="stat" role="listitem"><b>1.63×</b><span>attention-block speedup<br>128K sparse decoding</span></div>
+      <div class="stat" role="listitem"><b>2.06×</b><span>decode throughput<br>at matched memory</span></div>
+      <div class="stat" role="listitem"><b>0.25×</b><span>attention-output traffic<br>at 50% Value budget</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ OVERVIEW ============ -->
+<section class="section" id="overview">
+  <div class="wrap">
+    <p class="eyebrow">Overview</p>
+    <h2>Compress the Value once, use it at every boundary.</h2>
+    <p class="lede">Prior low-rank KV methods optimize the cache in isolation. Under tensor parallelism, every attention layer still projects each GPU's shard back to full model width and AllReduces it. BasisKV moves the communication boundary into the low-rank space and reuses the same latent to decide which Key pages to read.</p>
+    <figure class="figure-card">
+      <img src="static/img/overview.png" alt="Overview of BasisKV. Top: conventional tensor parallelism projects the local attention output to full width and AllReduces it; conventional routing keeps a separate K-side routing state. Bottom: BasisKV produces a low-rank Value latent on each GPU, AllGathers the source-specific latents, reconstructs the full output after communication, and reuses the Value latent plus a small Key residual in a Key Router that selects pages of exact Keys." width="1650" height="735">
+      <figcaption><b>Figure 1.</b> Each TP-local attention output is compressed into a low-rank Value latent, communicated with a source-preserving AllGather, and reconstructed after communication. The same latent stays in the cache and, together with a small Key-specific residual, routes attention to pages whose exact Keys are then read.</figcaption>
+    </figure>
+
+    <div class="split">
+      <div class="split-copy">
+        <h3 class="h3-lg">Two observations behind BasisKV</h3>
+        <p>Under tensor parallelism, attention heads are split across GPUs, but each GPU's row-parallel slice of $W_O$ still maps its shard to a full $d$-dimensional partial output before the AllReduce. Low-rank factorizing $W_O$ alone does not help: if both factors run locally, the message is still full width.</p>
+        <p>Placing the collective <em>between</em> the factors does. And because attention is linear in the Values, the encoder half of that factorization can be folded into $W_V$, so the model directly produces, caches, and communicates the same compressed Value.</p>
+      </div>
+      <div class="cards-stack">
+        <article class="note-card orange">
+          <h3>TP communication is a real cost</h3>
+          <p>When low-rank KV compression is deployed with tensor parallelism, the attention-output AllReduce remains full width and becomes a bottleneck at large batch.</p>
+        </article>
+        <article class="note-card cyan">
+          <h3>Value compression lives next to <span class="nowrap">$W_O$</span></h3>
+          <p>The Value encoder and the output-projection decoder form one low-rank map, so one latent can set both the cached Value width and the communicated width.</p>
+        </article>
+        <article class="note-card green">
+          <h3>The Value latent already knows about Keys</h3>
+          <p>Compressed Values predict a nontrivial part of the pre-RoPE Keys. A small residual covers the rest, so routing barely needs dedicated per-token state.</p>
+        </article>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ METHOD ============ -->
+<section class="section alt" id="method">
+  <div class="wrap">
+    <p class="eyebrow">Method</p>
+    <h2>Fit jointly, fold into the Values, route with what is already cached.</h2>
+    <p class="lede">BasisKV is post-training: low-rank factors are fitted from calibration statistics, with no retraining. The pipeline has three parts.</p>
+
+    <div class="steps">
+      <article class="step">
+        <span class="step-num">01</span>
+        <h3>Collective-aware joint fitting</h3>
+        <p>Each GPU $p$ sends $U_p = Z_p E_p \in \mathbb{R}^{T\times r}$ through an AllGather, so per-source decoders $D_p$ are kept. All factors are fitted jointly against the complete TP output, including cross-source error terms, using alternating least squares:</p>
+        <div class="eq">$$\min_{\{E_p,D_p\}}\Big\|\,Y-\sum_{p=1}^{P} Z_p E_p D_p\Big\|_F^2$$</div>
+        <p class="small">Ranks are allocated across layers under a global budget, using forward-only KL sensitivity probes and dynamic programming.</p>
+      </article>
+      <article class="step">
+        <span class="step-num">02</span>
+        <h3>Value compression for free</h3>
+        <p>Since $Z_h = S_h V_h$ and the attention matrix $S_h$ does not depend on $V_h$, the encoder moves inside attention and folds into the Value projection:</p>
+        <div class="eq">$$\widehat Y=\sum_h S_h\,(V_hE_h)\,D_h,\qquad \widehat W_{V,h}=W_{V,h}E_h$$</div>
+        <p class="small">The communicated latent and the cached Value are the same tensor, with no approximation beyond the fitted low-rank model. Under GQA, one compressed Value is stored per physical KV head.</p>
+      </article>
+      <article class="step">
+        <span class="step-num">03</span>
+        <h3>Key routing with Value latents</h3>
+        <p>A reduced-rank regression predicts pre-RoPE Keys from the Value latent, and a QR rotation places that predictor in the first $r_b$ cached coordinates. A low-rank residual, fitted with a Page-Fisher objective, covers what Values miss:</p>
+        <div class="eq">$$\hat s_{ht}=\tfrac{1}{\sqrt{d_h}}\big[q_h\hat k_t^{\top}+(q_hU_h)(e_tF_h)^{\top}\big]$$</div>
+        <p class="small">Pages are ranked by approximate scores. Exact post-RoPE Keys are read only for the selected pages, so unselected Keys can live in a slower memory tier.</p>
+      </article>
+    </div>
+
+    <!-- interactive calculator -->
+    <div class="panel" id="calc">
+      <div class="panel-head">
+        <div>
+          <p class="eyebrow">Interactive</p>
+          <h3 class="h3-lg">How much does one latent save?</h3>
+          <p class="muted">Ideal ring traffic of the attention-output collective per token, relative to the dense AllReduce, and per-token cache width. Choose a model and a retained Value width per KV head.</p>
+        </div>
+      </div>
+      <div class="controls">
+        <div class="control">
+          <span class="control-label">Model</span>
+          <div class="seg" data-group="calc-model">
+            <button type="button" data-v="llama8" aria-pressed="true">Llama-3.1-8B</button>
+            <button type="button" data-v="qwen8">Qwen3-8B</button>
+            <button type="button" data-v="qwen32">Qwen3-32B</button>
+          </div>
+        </div>
+        <div class="control grow">
+          <label class="control-label" for="calc-r">Value width per KV head: <b id="calc-r-out">96</b> / 128</label>
+          <input id="calc-r" type="range" min="16" max="128" step="16" value="96">
+        </div>
+      </div>
+      <div class="bars" id="calc-bars"></div>
+      <p class="small muted" id="calc-note"></p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ RESULTS ============ -->
+<section class="section" id="results">
+  <div class="wrap">
+    <p class="eyebrow">Core results</p>
+    <h2>Better quality per byte, and real speedups on real GPUs.</h2>
+    <p class="lede">Evaluated on Llama-3.1, Qwen3 and Qwen3.5 families. Value compression uses 256 C4 calibration sequences of 2,048 tokens; the default router is B16R16 (16-dimensional Value-derived base, 16-dimensional residual) with page size 4.</p>
+
+    <!-- collective choice -->
+    <div class="split result-block">
+      <div class="split-copy">
+        <h3 class="h3-lg">AllGather beats AllReduce at matched traffic</h3>
+        <p>Both variants are jointly fitted against the full attention output on Qwen3-8B-Base with 4-way tensor parallelism. AllReduce sums latents before a shared decoder; AllGather keeps source-specific latents and decoders.</p>
+        <p>AllGather gets lower WikiText-2 perplexity at every traffic level. The gap is largest when communication is tight, which is where it matters.</p>
+      </div>
+      <figure class="figure-card compact">
+        <div class="legend">
+          <span><i class="lg-line ag"></i>AllGather</span>
+          <span><i class="lg-line ar"></i>AllReduce</span>
+          <span><i class="lg-line dense"></i>Dense</span>
+        </div>
+        <img src="static/img/collective.png" alt="Line chart of WikiText-2 perplexity on a log scale versus ideal ring traffic from 9.375 to 50 percent of dense AllReduce. AllGather stays below AllReduce everywhere; at 9.375 percent AllGather is near 14 perplexity while AllReduce is above 30. Both converge to dense quality near 7 by 25 percent traffic." width="670" height="410">
+        <figcaption><b>Figure 2.</b> Perplexity at matched TP traffic. Qwen3-8B-Base, WikiText-2, TP=4.</figcaption>
+      </figure>
+    </div>
+
+    <!-- table 1 -->
+    <div class="table-block result-block">
+      <div class="table-head">
+        <div>
+          <h3 class="h3-lg">Value compression across models</h3>
+          <p class="muted">BasisKV vs. PaLU M-LRD (per-head) and G-LRD (4-head groups, 4× the decode cost) at matched global Value retention. <span class="hl-swatch"></span> best compressed result.</p>
+        </div>
+        <div class="controls tight">
+          <div class="control">
+            <span class="control-label">Model</span>
+            <div class="seg" data-group="t1-model">
+              <button type="button" data-v="qwen8" aria-pressed="true">Qwen3-8B-Base</button>
+              <button type="button" data-v="llama8">Llama-3.1-8B-Instruct</button>
+              <button type="button" data-v="qwen32">Qwen3-32B</button>
+            </div>
+          </div>
+          <div class="control">
+            <span class="control-label">Value budget</span>
+            <div class="seg" data-group="t1-budget">
+              <button type="button" data-v="75" aria-pressed="true">75%</button>
+              <button type="button" data-v="50">50%</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="table-scroll"><table class="data" id="t1"></table></div>
+      <p class="table-foot">PPL ↓ on WikiText-2 and C4; accuracy ↑ on seven MCQ tasks; Comm. is $W_O$ traffic relative to dense (↓).</p>
+    </div>
+
+    <!-- TP inference -->
+    <div class="result-block">
+      <div class="split narrow-text">
+        <div class="split-copy">
+          <h3 class="h3-lg">Tensor-parallel serving gets faster as batch grows</h3>
+          <p>On 8× NVIDIA L40S with 4K-token prompts and 128 output tokens, communication savings grow with batch size. The 50% budget (V64) overtakes earlier and reaches <b>1.42×</b> end-to-end on Llama-3.1-8B-Instruct and <b>1.31×</b> on Qwen3-32B at batch 256. Time-to-first-token follows the same trend.</p>
+        </div>
+      </div>
+      <figure class="figure-card">
+        <img src="static/img/tp_inference.png" alt="Left: end-to-end speedup versus batch size from 8 to 256 for Llama-3.1-8B-Instruct and Qwen3-32B at 75 percent (V96) and 50 percent (V64) budgets; Llama V64 rises from 1.23x to 1.42x, Qwen3-32B V64 from 1.10x to 1.31x. Right: time-to-first-token bars for dense, V96 and V64; at batch 256 Llama goes from 34.6 to 24.7 seconds and Qwen3-32B from 99.3 to 78.2 seconds." width="1650" height="550">
+        <figcaption><b>Figure 3.</b> TP inference on 8× L40S. Left: end-to-end speedup. Right: TTFT. V96/V64 retain Value widths of 96/64.</figcaption>
+      </figure>
+    </div>
+
+    <!-- table 2 -->
+    <div class="table-block result-block">
+      <div class="table-head">
+        <div>
+          <h3 class="h3-lg">Long-context routing quality</h3>
+          <p class="muted">BasisKV stays close to full attention (Full-K) on RULER-128K and is among the strongest sparse methods. LongBench differences are smaller and model-dependent. <span class="hl-swatch"></span> best sparse score.</p>
+        </div>
+        <div class="controls tight">
+          <div class="control">
+            <span class="control-label">Model</span>
+            <div class="seg" data-group="t2-model">
+              <button type="button" data-v="llama8" aria-pressed="true">Llama-3.1-8B-Instruct</button>
+              <button type="button" data-v="qwen8">Qwen3-8B</button>
+              <button type="button" data-v="qwen359">Qwen3.5-9B</button>
+            </div>
+          </div>
+          <div class="control">
+            <span class="control-label">Benchmark</span>
+            <div class="seg" data-group="t2-bench">
+              <button type="button" data-v="ruler" aria-pressed="true">RULER-128K</button>
+              <button type="button" data-v="lb">LongBench</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="table-scroll"><table class="data" id="t2"></table></div>
+      <p class="table-foot">RULER: 10 tasks, 2,048 routed tokens. LongBench: 9 tasks with inputs over 4K tokens, 256 routed tokens. Both add 64 recent tokens. Avg. is the unweighted task mean. <span id="t2-dagger"></span></p>
+    </div>
+
+    <!-- sparse decoding -->
+    <div class="split result-block">
+      <div class="split-copy">
+        <h3 class="h3-lg">Sparse decoding speeds up with context</h3>
+        <p>B16R16 routing on one L40S (TP1, batch 1), with all exact Keys and Values on GPU and no CPU offload. Steady-state speedups grow with context, reaching <b>1.63×</b> for the attention block and <b>1.25×</b> for the full model at 128K.</p>
+        <p>Throughput gains are larger once memory is the constraint. At comparable decode memory, BasisKV reaches <b>2.06×</b> throughput on Llama-3.1-8B-Instruct and <b>1.99×</b> on Qwen3-8B (TP8, 8× L40S).</p>
+      </div>
+      <div class="table-block flat">
+        <div class="table-scroll"><table class="data compact-table" id="t3"></table></div>
+        <p class="table-foot">Median ms per step over three trials; prefill excluded. × is speedup over dense.</p>
+      </div>
+    </div>
+
+    <figure class="figure-card spaced">
+      <img src="static/img/throughput_memory.png" alt="Decode throughput versus peak decode GPU memory per rank for BasisKV and dense, at 64K and 128K context, for Llama-3.1-8B-Instruct (left) and Qwen3-8B (right). BasisKV curves rise much more steeply; annotated gaps are 2.06x for Llama and 1.99x for Qwen3-8B at comparable memory." width="1620" height="560">
+      <figcaption><b>Figure 4.</b> Decode throughput vs. peak per-rank GPU memory. Llama-3.1-8B-Instruct (left) and Qwen3-8B (right), TP8 on 8× L40S. Circles: BasisKV; squares: dense. Solid: 64K; dashed: 128K. B<i>n</i> marks batch size.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ============ REPRODUCE ============ -->
+<section class="section alt" id="reproduce">
+  <div class="wrap repro">
+    <div class="repro-copy">
+      <p class="eyebrow">Reproduce</p>
+      <h2>Calibrate, fit, route, evaluate.</h2>
+      <p>The repository includes calibration, joint V/O fitting, Page-Fisher routing, CUDA/Triton kernels, a tensor-parallel vLLM adapter, and the quality and performance evaluation code. Model weights and datasets are supplied separately.</p>
+      <ul class="checks">
+        <li><code>core/</code> joint V/O ALS, rank allocation, Page-Fisher</li>
+        <li><code>inference/</code> Hugging Face and TP vLLM adapters</li>
+        <li><code>kernels/</code> attention, routing, AllGather</li>
+        <li><code>eval/</code> · <code>benchmarks/</code> quality and speed</li>
+      </ul>
+      <a class="btn primary" href="https://github.com/alexz949/BasisKV" target="_blank" rel="noopener">Open the repository</a>
+    </div>
+    <div class="code-card">
+      <div class="code-bar"><span></span><span></span><span></span><em>quick start</em><button type="button" class="copy" data-copy="repro-code">Copy</button></div>
+<pre id="repro-code"><code><span class="c"># 1. Fit joint V/O factors (96 Value dims per KV head)</span>
+python -m calibration.windows --model MODEL --output outputs/windows
+python -m calibration.value --model MODEL \
+  --windows outputs/windows/windows.safetensors --output outputs/statistics
+python -m core.fit_value fit-shard --snapshot-dir outputs/statistics \
+  --output-dir outputs/value --rank 96
+python -m core.fit_value merge --output-dir outputs/value
+
+<span class="c"># 2. Fit the Page-Fisher router (B16R16)</span>
+python -m calibration.router moments ... --output outputs/routing
+python -m core.fit_router base --statistics-dir outputs/routing \
+  --output-dir outputs/routing/base --base-rank 16
+python -m calibration.router fisher ... --output outputs/routing
+python -m core.fit_router fit --statistics-dir outputs/routing \
+  --output-dir outputs/router --residual-rank 16
+
+<span class="c"># 3. Evaluate</span>
+python -m eval.ppl --model MODEL --value-factors outputs/value --dataset wikitext2
+python -m eval.ruler --model MODEL --value-factors outputs/value \
+  --method basiskv --router outputs/router --data RULER_DATA</code></pre>
+    </div>
+  </div>
+</section>
+
+<!-- ============ CITATION ============ -->
+<section class="section" id="citation">
+  <div class="wrap">
+    <p class="eyebrow">Citation</p>
+    <h2>BibTeX</h2>
+    <div class="code-card light">
+      <div class="code-bar"><em>bibtex</em><button type="button" class="copy" data-copy="bibtex">Copy</button></div>
+<pre id="bibtex"><code>@article{zhang2026basiskv,
+  title   = {BasisKV: Value Latents for Communication and Key Routing},
+  author  = {Zhang, Lixun and Shao, Zishan and Cui, Kangning and
+             Liang, Yu and Yang, Fan and Chen, Yiran},
+  journal = {arXiv preprint arXiv:2611.02583},
+  year    = {2026}
+}</code></pre>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap">
+    <span>BasisKV · Duke University &amp; Wake Forest University</span>
+    <span><a href="https://arxiv.org/abs/2611.02583">arXiv</a> · <a href="https://github.com/alexz949/BasisKV">GitHub</a></span>
+  </div>
+</footer>
+
+<script src="static/main.js"></script>
+</body>
+</html>
